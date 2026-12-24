@@ -123,6 +123,11 @@ def get_network_adapters() -> list[AdapterInfo]:
 def get_usable_adapters() -> list[AdapterInfo]:
     adapters = get_network_adapters()
     usable_adapters = []
+    allowed_types = {
+        "WIFI",
+        "ETHERNET",
+        "USB_TETHERING",
+    }
 
     for adapter in adapters:
 
@@ -132,6 +137,9 @@ def get_usable_adapters() -> list[AdapterInfo]:
 
         # Ignore missing IPv4 addresses.
         if not adapter.ipv4:
+            continue
+
+        if adapter.adapter_type not in allowed_types:
             continue
 
         try:
