@@ -36,6 +36,7 @@ def get_windows_adapter_metadata() -> dict:
             text=True,
             check=True,
             timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
         output = result.stdout.strip()
