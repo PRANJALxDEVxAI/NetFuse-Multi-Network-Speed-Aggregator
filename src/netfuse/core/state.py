@@ -22,7 +22,7 @@ class Status(str, Enum):
 @dataclass
 class AppConfig:
     download_dir: str = ""
-    turbo_connections: int = 4
+    turbo_connections: int = 8
     timeout_seconds: int = 30
 
     @classmethod
