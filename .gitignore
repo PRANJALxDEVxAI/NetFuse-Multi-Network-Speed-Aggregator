@@ -40,3 +40,5 @@ Thumbs.db
 # NetFuse output
 downloads/
 *.netfuse_temp/
+
+NetFuse.exe
