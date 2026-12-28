@@ -48,23 +48,31 @@ def prepare_resume_directory(
 
 
 def get_completed_chunks(chunks, temp_dir):
-    """
-    Identify chunks that were completely downloaded earlier.
-    Invalid or incomplete chunk files are removed.
-    """
+    from netfuse.downloader.checksum import verify_sha256
 
     completed = []
 
     for chunk in chunks:
         chunk_path = Path(temp_dir) / f"chunk_{chunk.index}.part"
+        checksum_path = chunk_path.with_suffix(
+            chunk_path.suffix + ".sha256"
+        )
 
-        if not chunk_path.exists():
+        if not chunk_path.exists() or not checksum_path.exists():
             continue
 
-        if chunk_path.stat().st_size == chunk.size:
+        if chunk_path.stat().st_size != chunk.size:
+            chunk_path.unlink()
+            checksum_path.unlink()
+            continue
+
+        expected_hash = checksum_path.read_text(encoding="utf-8").strip()
+
+        if verify_sha256(chunk_path, expected_hash):
             completed.append(chunk)
         else:
             chunk_path.unlink()
+            checksum_path.unlink()
 
     return completed
 
