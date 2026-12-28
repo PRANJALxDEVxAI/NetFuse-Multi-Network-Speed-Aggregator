@@ -12,6 +12,12 @@ from PySide6.QtWidgets import (
 from netfuse.ui.widgets.adapter_card import AdapterCard
 from netfuse.ui.widgets.bandwidth_graph import BandwidthGraph
 from netfuse.ui.widgets.chunk_grid import ChunkGrid
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QLineEdit,
+    QFileDialog,
+    QFormLayout,
+)
 
 
 class DashboardView(QWidget):

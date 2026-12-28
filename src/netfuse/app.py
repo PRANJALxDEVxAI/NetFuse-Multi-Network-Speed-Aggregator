@@ -1,71 +1,107 @@
-import random
+
 import sys
-from PySide6.QtCore import QTimer
+import time
+
 from PySide6.QtWidgets import QApplication
+
 from netfuse.ui.main_window import MainWindow
+from netfuse.api.download_worker import DownloadWorker
+from netfuse.network.adapter_detector import get_usable_adapters
 
 
 def run_app() -> int:
     app = QApplication(sys.argv)
-    window = MainWindow()
-    dash = window.dashboard
 
-    state = {
-        "wifi_on": True,
-        "eth_on": True,
-        "tether_on": True,
-        "paused": False,
-        "progress": 12.0,
-        "chunks_done": 240,
-        "chunks_total": 2000,
+    window = MainWindow()
+    dashboard = window.dashboard
+
+    adapters = get_usable_adapters()
+
+    adapter_map = {
+        "wifi": None,
+        "ethernet": None,
+        "tethering": None,
     }
 
-    def on_toggle(adapter_id: str, enabled: bool) -> None:
-        key = {"wifi": "wifi_on", "ethernet": "eth_on", "tethering": "tether_on"}[adapter_id]
-        state[key] = enabled
+    for adapter in adapters:
+        if adapter.adapter_type == "WIFI":
+            adapter_map["wifi"] = adapter
+        elif adapter.adapter_type == "ETHERNET":
+            adapter_map["ethernet"] = adapter
+        elif adapter.adapter_type == "USB_TETHERING":
+            adapter_map["tethering"] = adapter
 
-    def on_pause() -> None:
-        state["paused"] = not state["paused"]
-        dash.pause_btn.setText("Resume" if state["paused"] else "Pause")
+    dashboard.configure_adapters(adapter_map)
 
-    dash.toggle_adapter.connect(on_toggle)
-    dash.toggle_pause.connect(on_pause)
+    dashboard.download_requested.connect(
+        lambda url, output: start_download(url, output)
+    )
 
-    timer = QTimer()
+    dashboard.toggle_adapter.connect(
+        lambda adapter_id, enabled:
+        dashboard.set_adapter_selection(adapter_id, enabled)
+    )
 
-    def tick() -> None:
-        if not state["paused"] and state["progress"] < 100.0:
-            state["progress"] = min(100.0, state["progress"] + 0.6)
-            state["chunks_done"] = int((state["progress"] / 100.0) * state["chunks_total"])
+    worker_state = {"worker": None}
 
-        wifi = random.uniform(220, 310)
-        eth = random.uniform(430, 520)
-        tether = random.uniform(75, 130)
+    def update_progress(received, total):
+        elapsed = max(time.monotonic() - start_time[0], 0.001)
+        speed = (received / (1024 * 1024)) / elapsed * 8
 
-        active_count = sum([state["wifi_on"], state["eth_on"], state["tether_on"]])
-        chunk_states = [
-            random.choice([1, 2, 3]) if i < (state["chunks_done"] % 60) else 0
-            for i in range(60)
+        dashboard.apply_download_progress(
+            received,
+            total,
+            speed,
+        )
+
+    start_time = [time.monotonic()]
+
+    def start_download(url, output):
+        if worker_state["worker"] is not None:
+            if worker_state["worker"].isRunning():
+                dashboard.set_status("A download is already running.")
+                return
+
+        selected = [
+            adapter_map[key]
+            for key in ("wifi", "ethernet", "tethering")
+            if adapter_map[key] is not None
+            and dashboard.is_adapter_selected(key)
         ]
 
-        dash.apply_telemetry({
-            "wifi": wifi,
-            "ethernet": eth,
-            "tethering": tether,
-            "wifi_on": state["wifi_on"],
-            "eth_on": state["eth_on"],
-            "tether_on": state["tether_on"],
-            "progress": state["progress"],
-            "eta_sec": max(1, int((100 - state["progress"]) * 1.4)),
-            "chunks_done": state["chunks_done"],
-            "chunks_total": state["chunks_total"],
-            "chunk_states": chunk_states if active_count else [0] * 60,
-        })
+        if not selected:
+            dashboard.set_status("Select at least one connected adapter.")
+            return
 
-    timer.timeout.connect(tick)
-    timer.start(500)
+        start_time[0] = time.monotonic()
+
+        dashboard.set_download_started(output)
+
+        worker = DownloadWorker(
+            url=url,
+            output_path=output,
+            adapters=selected,
+        )
+
+        worker.progress.connect(update_progress)
+
+        worker.completed.connect(
+            lambda result: dashboard.set_download_completed(result)
+        )
+
+        worker.failed.connect(
+            lambda error: dashboard.set_status(f"Download failed: {error}")
+        )
+
+        worker.finished.connect(
+            lambda: dashboard.set_worker_finished()
+        )
+
+        worker_state["worker"] = worker
+        worker.start()
 
     window.show()
+
     return app.exec()
 
 
