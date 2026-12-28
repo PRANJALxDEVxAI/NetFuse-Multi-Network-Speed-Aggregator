@@ -1,16 +1,17 @@
 
 from netfuse.downloader.checksum import save_sha256
 from netfuse.downloader.retry_manager import download_chunk_with_retry
+import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-# from tempfile import TemporaryDirectory
 from netfuse.downloader.resume_manager import (
     prepare_resume_directory,
     get_completed_chunks,
     cleanup_resume_directory,
 )
-from threading import Lock
+from threading import Event, Lock
 from time import perf_counter
 from typing import Callable, Optional
 
@@ -21,7 +22,7 @@ from netfuse.downloader.chunk_scheduler import (
     DEFAULT_CHUNK_SIZE,
 )
 from netfuse.downloader.probe import probe_range
-# from netfuse.downloader.worker import download_chunk
+from netfuse.downloader.worker import DownloadCancelled
 from netfuse.downloader.writer import assemble_file
 
 
@@ -36,45 +37,92 @@ class MultiDownloadResult:
 
 
 
-def _download_adapter_chunks(
-    url: str,
-    chunks: list[DownloadChunk],
-    total_size: int,
-    adapter,
-    temp_dir: str,
-    timeout: int,
-    progress_callback: Optional[Callable] = None,
-    progress_lock: Optional[Lock] = None,
-    progress_state: Optional[dict] = None,
-):
-    results = []
+class _ChunkQueue:
+    """
+    Shared work queue. Fast adapters naturally take more chunks, and a chunk
+    from a failed adapter goes back for the others to pick up.
+    """
 
-    for chunk in chunks:
-        result = download_chunk_with_retry(
-            url=url,
-            chunk=chunk,
-            total_size=total_size,
-            adapter=adapter,
-            temp_dir=temp_dir,
-            timeout=timeout,
-            max_retries=3,
-        )
-        chunk_path = Path(temp_dir) / f"chunk_{chunk.index}.part"
-        save_sha256(chunk_path)
+    def __init__(self, chunks):
+        self.pending = deque(chunks)
+        self.in_flight = 0
+        self.lock = Lock()
+        self.dead = {}  # adapter name -> the error that stopped it
 
-    
+    def take(self):
+        with self.lock:
+            if not self.pending:
+                return None
+            self.in_flight += 1
+            return self.pending.popleft()
 
-        results.append(result)
+    def done(self):
+        with self.lock:
+            self.in_flight -= 1
 
-        if progress_callback:
-            with progress_lock:
-                progress_state["completed"] += result.bytes_written
-                progress_callback(
-                    progress_state["completed"],
-                    total_size,
-                )
+    def fail(self, chunk, adapter_name, error):
+        with self.lock:
+            self.in_flight -= 1
+            self.pending.appendleft(chunk)
+            self.dead.setdefault(adapter_name, error)
 
-    return results
+    def finished(self):
+        with self.lock:
+            return not self.pending and self.in_flight == 0
+
+
+def _adapter_worker(queue, adapter, slot, job):
+    """One connection on one adapter. slot > 0 only works in turbo mode."""
+    cancel = job["cancel_event"]
+
+    while not queue.finished() and adapter.name not in queue.dead:
+        if cancel is not None and cancel.is_set():
+            return
+
+        enabled = job["is_enabled"] is None or job["is_enabled"](adapter.name)
+        allowed = slot == 0 or (job["turbo"] is not None and job["turbo"].is_set())
+        chunk = queue.take() if enabled and allowed else None
+
+        if chunk is None:
+            time.sleep(0.05)
+            continue
+
+        hooks = {}
+        if job["on_chunk"]:
+            job["on_chunk"](chunk.index, adapter.name, "active")
+        if job["on_bytes"]:
+            hooks["on_bytes"] = lambda n, name=adapter.name: job["on_bytes"](name, n)
+        if cancel is not None:
+            hooks["cancel_event"] = cancel
+
+        try:
+            result = download_chunk_with_retry(
+                url=job["url"],
+                chunk=chunk,
+                total_size=job["total_size"],
+                adapter=adapter,
+                temp_dir=job["temp_dir"],
+                timeout=job["timeout"],
+                max_retries=3,
+                **hooks,
+            )
+            save_sha256(Path(job["temp_dir"]) / f"chunk_{chunk.index}.part")
+        except Exception as error:
+            queue.fail(chunk, adapter.name, error)
+            if job["on_chunk"]:
+                job["on_chunk"](chunk.index, adapter.name, "pending")
+            return
+
+        queue.done()
+        job["used"].add(adapter.name)
+        if job["on_chunk"]:
+            job["on_chunk"](chunk.index, adapter.name, "done")
+
+        if job["progress_callback"]:
+            with job["progress_lock"]:
+                job["completed"] += result.bytes_written
+                job["progress_callback"](job["completed"], job["total_size"])
+
 
 def download_multi(
     url: str,
@@ -83,6 +131,12 @@ def download_multi(
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     timeout: int = 30,
     progress_callback: Optional[Callable] = None,
+    on_bytes: Optional[Callable] = None,
+    on_chunk: Optional[Callable] = None,
+    is_enabled: Optional[Callable] = None,
+    cancel_event: Optional[Event] = None,
+    turbo_event: Optional[Event] = None,
+    turbo_connections: int = 4,
 ) -> MultiDownloadResult:
 
     started_at = perf_counter()
@@ -173,51 +227,51 @@ def download_multi(
         chunk.size for chunk in completed_chunks
     )
 
-    progress_lock = Lock()
-    progress_state = {"completed": completed_bytes}
-
     if progress_callback:
         progress_callback(completed_bytes, total_size)
 
-    # Distribute unfinished chunks across adapters.
-    assignments = [[] for _ in adapters]
+    if on_chunk:
+        for chunk in completed_chunks:
+            on_chunk(chunk.index, None, "done")
 
-    for index, chunk in enumerate(pending_chunks):
-        assignments[index % len(adapters)].append(chunk)
-
-    active_assignments = [
-        (adapters[index], assigned_chunks)
-        for index, assigned_chunks in enumerate(assignments)
-        if assigned_chunks
-    ]
+    queue = _ChunkQueue(pending_chunks)
+    job = {
+        # Use the address the probe was redirected to, if any.
+        "url": getattr(probe_result, "final_url", "") or url,
+        "total_size": total_size,
+        "temp_dir": resume_dir,
+        "timeout": timeout,
+        "progress_callback": progress_callback,
+        "progress_lock": Lock(),
+        "completed": completed_bytes,
+        "on_bytes": on_bytes,
+        "on_chunk": on_chunk,
+        "is_enabled": is_enabled,
+        "cancel_event": cancel_event,
+        "turbo": turbo_event,
+        "used": set(),
+    }
+    slots = turbo_connections if turbo_event is not None else 1
 
     started_at = perf_counter()
 
-    if active_assignments:
-        with ThreadPoolExecutor(
-            max_workers=len(active_assignments)
-        ) as executor:
-
-            futures = []
-
-            for adapter, assigned_chunks in active_assignments:
-                future = executor.submit(
-                    _download_adapter_chunks,
-                    url,
-                    assigned_chunks,
-                    total_size,
-                    adapter,
-                    resume_dir,
-                    timeout,
-                    progress_callback,
-                    progress_lock,
-                    progress_state,
-                )
-
-                futures.append(future)
+    if pending_chunks:
+        with ThreadPoolExecutor(max_workers=len(adapters) * slots) as executor:
+            futures = [
+                executor.submit(_adapter_worker, queue, adapter, slot, job)
+                for adapter in adapters
+                for slot in range(slots)
+            ]
 
             for future in as_completed(futures):
                 future.result()
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise DownloadCancelled()
+
+    if queue.pending:
+        details = " | ".join(f"{name}: {error}" for name, error in queue.dead.items())
+        raise ConnectionError(f"Every adapter failed. {details}")
 
     # Assemble all completed chunks.
     final_path = assemble_file(
@@ -236,10 +290,7 @@ def download_multi(
         output_path=final_path,
         total_bytes=total_size,
         chunk_count=len(chunks),
-        adapters_used=[
-            adapter.name
-            for adapter, _ in active_assignments
-        ],
+        adapters_used=sorted(job["used"]),
         elapsed_seconds=elapsed,
         average_speed_mbps=(
             total_size / (1024 * 1024) / elapsed

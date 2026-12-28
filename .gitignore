@@ -37,3 +37,6 @@ dist/
 # OS files
 .DS_Store
 Thumbs.db
+# NetFuse output
+downloads/
+*.netfuse_temp/

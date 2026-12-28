@@ -1,15 +1,10 @@
-
-import socket
-import ssl
 import time
 
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
-from urllib.parse import urljoin, urlsplit
-from http.client import HTTPConnection, HTTPSConnection
 
-from netfuse.network.interface_binding import bind_socket_to_interface
+from netfuse.network.http_connection import open_url
 
 
 @dataclass
@@ -28,128 +23,12 @@ class DownloadResult:
     average_speed_bps: float
 
 
-def _create_bound_socket(host, port, adapter, timeout):
-    """Create a TCP socket routed through the selected adapter."""
-
-    addresses = socket.getaddrinfo(
-    host,
-    port,
-    socket.AF_INET,
-    socket.SOCK_STREAM,
-    )
-
-    last_error = None
-
-    for family, sock_type, protocol, _, address in addresses:
-        sock = socket.socket(family, sock_type, protocol)
-
-        try:
-            sock.settimeout(timeout)
-
-            # Use the existing NetFuse interface-binding implementation.
-            bind_socket_to_interface(sock, adapter)
-
-            sock.connect(address)
-            return sock
-
-        except OSError as error:
-            last_error = error
-            sock.close()
-
-        except Exception:
-            sock.close()
-            raise
-
-    if last_error:
-        raise last_error
-
-    raise ConnectionError(f"Could not resolve or connect to {host}")
-
-
-class BoundHTTPConnection(HTTPConnection):
-    def __init__(self, host, port, adapter, timeout):
-        super().__init__(host, port, timeout=timeout)
-        self.adapter = adapter
-
-    def connect(self):
-        self.sock = _create_bound_socket(
-            self.host,
-            self.port,
-            self.adapter,
-            self.timeout,
-        )
-
-
-class BoundHTTPSConnection(HTTPSConnection):
-    def __init__(self, host, port, adapter, timeout):
-        super().__init__(host, port, timeout=timeout)
-        self.adapter = adapter
-
-    def connect(self):
-        raw_socket = _create_bound_socket(
-            self.host,
-            self.port,
-            self.adapter,
-            self.timeout,
-        )
-
-        try:
-            self.sock = self._context.wrap_socket(
-                raw_socket,
-                server_hostname=self.host,
-            )
-        except Exception:
-            raw_socket.close()
-            raise
-
-
-def _open_response(url, adapter, timeout):
-    """Open an HTTP response using the selected network adapter."""
-
-    parsed = urlsplit(url)
-
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("A valid HTTP or HTTPS URL is required.")
-
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-
-    if parsed.scheme == "https":
-        connection = BoundHTTPSConnection(
-            parsed.hostname, port, adapter, timeout
-        )
-    else:
-        connection = BoundHTTPConnection(
-            parsed.hostname, port, adapter, timeout
-        )
-
-    path = parsed.path or "/"
-
-    if parsed.query:
-        path += "?" + parsed.query
-
-    try:
-        connection.request(
-            "GET",
-            path,
-            headers={
-                "User-Agent": "NetFuse/0.1",
-                "Accept-Encoding": "identity",
-            },
-        )
-
-        return connection, connection.getresponse()
-
-    except Exception:
-        connection.close()
-        raise
-
-
 def download_file(
     url: str,
     destination,
     adapter,
     progress_callback: Optional[Callable[[DownloadProgress], None]] = None,
-    chunk_size: int = 256 * 1024,
+    chunk_size: int = 64 * 1024,
     timeout: float = 30.0,
     max_redirects: int = 5,
 ) -> DownloadResult:
@@ -178,31 +57,13 @@ def download_file(
         )
 
     try:
-        current_url = url
-
-        # Follow HTTP redirects while retaining adapter binding.
-        for redirect_count in range(max_redirects + 1):
-            connection, response = _open_response(
-                current_url, adapter, timeout
-            )
-
-            if response.status in {301, 302, 303, 307, 308}:
-                location = response.getheader("Location")
-                response.close()
-                connection.close()
-
-                if not location:
-                    raise ConnectionError(
-                        "Server returned a redirect without a Location header."
-                    )
-
-                if redirect_count == max_redirects:
-                    raise ConnectionError("Maximum redirects exceeded.")
-
-                current_url = urljoin(current_url, location)
-                continue
-
-            break
+        connection, response, _ = open_url(
+            url,
+            adapter=adapter,
+            timeout=timeout,
+            max_redirects=max_redirects,
+            headers={"User-Agent": "NetFuse/0.1", "Accept-Encoding": "identity"},
+        )
 
         try:
             if response.status != 200:

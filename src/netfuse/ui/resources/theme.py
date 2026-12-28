@@ -58,6 +58,20 @@ QLabel#CorePill {
     font-weight: 600;
 }
 
+QLabel { color: #e6edf3; }
+
+QLineEdit {
+    background-color: #0b121b;
+    color: #e6edf3;
+    border: 1px solid #2b3f59;
+    border-radius: 8px;
+    padding: 8px 10px;
+}
+
+QPushButton:disabled { color: #5b6b7f; }
+
+QPushButton:checked { background-color: #132c24; border-color: #256849; color: #6ee7a8; }
+
 QPushButton {
     background-color: #182434;
     color: #dce6f0;
@@ -77,6 +91,7 @@ QProgressBar {
     border: 1px solid #283a52;
     border-radius: 6px;
     height: 12px;
+    color: #ffffff;
     text-align: center;
 }
 

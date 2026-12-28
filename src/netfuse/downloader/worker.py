@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from netfuse.downloader.probe import (
+from netfuse.network.http_connection import (
     BoundHTTPConnection,
     BoundHTTPSConnection,
 )
@@ -21,6 +21,10 @@ class ChunkDownloadResult:
     speed_mbps: float
 
 
+class DownloadCancelled(Exception):
+    """Raised when the user pauses or cancels a download."""
+
+
 def download_chunk(
     url: str,
     chunk: DownloadChunk,
@@ -28,6 +32,8 @@ def download_chunk(
     adapter,
     temp_dir: str,
     timeout: int = 30,
+    on_bytes=None,
+    cancel_event=None,
 ) -> ChunkDownloadResult:
     """
     Download one exact byte range through a selected network adapter.
@@ -130,8 +136,11 @@ def download_chunk(
 
         with open(temporary_path, "wb") as output:
             while bytes_written < expected_size:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelled()
+
                 remaining = expected_size - bytes_written
-                data = response.read(min(1024 * 1024, remaining))
+                data = response.read(min(64 * 1024, remaining))
 
                 if not data:
                     raise RuntimeError(
@@ -140,6 +149,8 @@ def download_chunk(
 
                 output.write(data)
                 bytes_written += len(data)
+                if on_bytes:
+                    on_bytes(len(data))
 
         if bytes_written != expected_size:
             raise RuntimeError(
@@ -163,6 +174,10 @@ def download_chunk(
         )
 
     except Exception:
+        # These bytes are thrown away, so take them back off the counters.
+        if on_bytes and bytes_written:
+            on_bytes(-bytes_written)
+
         if temporary_path.exists():
             temporary_path.unlink()
 

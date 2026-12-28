@@ -1,4 +1,4 @@
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QVBoxLayout, QWidget
 from netfuse.ui.dashboard import DashboardView
 from netfuse.ui.resources.theme import DARK_THEME_QSS
 
@@ -14,8 +14,6 @@ class MainWindow(QMainWindow):
         root.setObjectName("RootWidget")
         self.setCentralWidget(root)
 
-        layout = root.layout()
-        from PySide6.QtWidgets import QVBoxLayout
         vbox = QVBoxLayout(root)
         vbox.setContentsMargins(0, 0, 0, 0)
 
@@ -23,9 +21,9 @@ class MainWindow(QMainWindow):
         header.setContentsMargins(18, 14, 18, 4)
         title_box = QVBoxLayout()
         title_box.addWidget(QLabel("NetFuse", objectName="Title"))
-        title_box.addWidget(QLabel("v1.4.2 · Multipath Network Bonding Accelerator", objectName="Muted"))
+        title_box.addWidget(QLabel("v0.2.0 · Multipath Network Bonding Accelerator", objectName="Muted"))
 
-        core_pill = QLabel("Python Core · Ready", objectName="CorePill")
+        core_pill = QLabel("Python Core", objectName="CorePill")
         header.addLayout(title_box)
         header.addStretch()
         header.addWidget(core_pill)
