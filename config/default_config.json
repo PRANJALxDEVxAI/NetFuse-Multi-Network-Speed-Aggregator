@@ -1,5 +1,5 @@
 {
   "download_dir": "",
-  "turbo_connections": 8,
+  "turbo_connections": 64,
   "timeout_seconds": 30
 }
