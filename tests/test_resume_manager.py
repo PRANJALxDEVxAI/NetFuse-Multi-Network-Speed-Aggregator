@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from netfuse.downloader.checksum import save_sha256
 
 from netfuse.downloader.resume_manager import (
     prepare_resume_directory,
@@ -26,6 +27,9 @@ class TestResumeManager(unittest.TestCase):
             # Simulate one successfully downloaded chunk.
             chunk_file = Path(resume_dir) / "chunk_0.part"
             chunk_file.write_bytes(b"A" * 1024)
+
+            # Generate its checksum, as the real download manager does.
+            save_sha256(chunk_file)
 
             completed = get_completed_chunks(chunks, resume_dir)
 

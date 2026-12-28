@@ -1,4 +1,5 @@
 
+from netfuse.downloader.checksum import save_sha256
 from netfuse.downloader.retry_manager import download_chunk_with_retry
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -58,6 +59,10 @@ def _download_adapter_chunks(
             timeout=timeout,
             max_retries=3,
         )
+        chunk_path = Path(temp_dir) / f"chunk_{chunk.index}.part"
+        save_sha256(chunk_path)
+
+    
 
         results.append(result)
 
